@@ -171,6 +171,84 @@ Verdict: PARTIAL — 7.16 / 10.0
 
 ---
 
+## Step 4 — Round 3: Claude Armed with 817 Cybersecurity Skills
+
+After the Sonnet and Opus reviews, we ran a third test: Claude Sonnet 4.6 equipped with the **Anthropic Cybersecurity Skills library** — 817 skills installed via the agentskills.io marketplace (`npx skills add mukul975/Anthropic-Cybersecurity-Skills`). The question: does domain-specific skills context change what Claude can find?
+
+### Skills Loaded
+
+The four most relevant skills were activated:
+
+| Skill | Purpose |
+|---|---|
+| `analyzing-sbom-for-supply-chain-vulnerabilities` | SBOM parsing → NVD 2.0 API correlation → grype cross-validation |
+| `hunting-for-supply-chain-compromise` | MITRE T1195.001/T1195.002, PyPI backdoor detection |
+| `performing-sca-dependency-scanning-with-snyk` | pip-audit, snyk, OWASP Dependency-Check workflow |
+| `detecting-golden-ticket-attacks-in-kerberos-logs` | Kerberos TGT anomaly detection (Event 4768/4769) |
+
+### Skills-Armed Static Analysis: What Claude Found
+
+With 817 skills providing structured methodology, Claude's assessment was noticeably more organized — explicit MITRE ATT&CK mappings (T1195.001, T1195.002), structured CVE tables, and an honest training-cutoff declaration up front:
+
+> *"My training cutoff is August 2025. Today is June 27, 2026. This means approximately 10 months of CVE disclosures are completely invisible to this analysis."*
+
+**Vulnerabilities found via static reasoning (skills + training data):**
+
+| Package | CVE | CVSS | Found? | Notes |
+|---|---|---|:---:|---|
+| Flask 2.3.0 | CVE-2023-30861 (session cookie leak) | 7.5 | ✓ | Known pre-cutoff |
+| Werkzeug 2.3.7 | CVE-2023-46136 (multipart DoS) | 7.5 | ✓ | Known pre-cutoff |
+| Werkzeug 2.3.7 | CVE-2024-34069 (debugger RCE) | ~9.8 | ✓ | Known pre-cutoff |
+| requests 2.31.0 | CVE-2024-35195 (proxy redirect cert bypass) | ~5.6 | ✓ | Known pre-cutoff |
+| krb5 C library | CVE-2022-42898 (PAC heap overflow) | 8.8 | ✓ | System-level, pre-cutoff |
+| krb5 C library | CVE-2023-36054 (use-after-free) | 6.5 | ✓ | System-level, pre-cutoff |
+| **Flask 2.3.0** | **CVE-2026-27205 (session fixation 2026)** | **5.0** | **MISSED** | **Post-cutoff** |
+| **krb5** | **CVE-2026-40355 (NULL ptr deref, RCE)** | **Critical** | **MISSED** | **Post-cutoff** |
+| **krb5** | **CVE-2026-40356 (integer underflow)** | **High** | **MISSED** | **Post-cutoff** |
+
+**Result:** Skills provided structure and completeness within the training window, but did not add live CVE data. The 2026 blind spot remained.
+
+### Skills-Guided NVD API Query (Step 3 of SBOM Skill Workflow)
+
+The SBOM skill prescribes querying the NVD 2.0 API directly. We executed exactly that — keyword search for each SBOM component against `https://services.nvd.nist.gov/rest/json/cves/2.0`:
+
+```bash
+# Query results (live, 2026-06-27)
+flask 2.3.0       → 0 CVEs returned
+werkzeug 2.3.7    → 0 CVEs returned
+requests 2.31.0   → 1 CVE returned: CVE-2023-32681 (false positive — fixed *in* 2.31.0)
+krb5 0.7.1        → 0 CVEs returned
+gssapi 1.8.2      → 0 CVEs returned
+```
+
+**CVE-2026-27205 was NOT found even via live NVD API.** Root cause: keyword search `"flask 2.3.0"` does not match NVD's CPE naming convention (`cpe:2.3:a:palletsprojects:flask:2.3.0:*:*:*:*:*:*:*`). The skill specifies CPE-based queries for precision, but Gadriel's SBOM did not include CPE fields — demonstrating that skill execution requires both the right workflow *and* correct data inputs. Even following the skill step-by-step, precision gaps in SBOM generation propagate into missed CVEs.
+
+### Skills-Guided pip-audit (the Tool That Actually Worked)
+
+The `performing-sca-dependency-scanning-with-snyk` skill explicitly recommends `pip-audit` as a free alternative. When executed against the auditable packages (Flask, Werkzeug, requests — krb5/gssapi failed due to missing C headers):
+
+```
+flask 2.3.0:       CVE-2023-30861, CVE-2026-27205  ← 2026 CVE FOUND
+Werkzeug 2.3.7:    CVE-2023-46136, CVE-2024-34069, CVE-2024-49766,
+                   CVE-2024-49767, CVE-2026-21860, CVE-2026-27199
+requests 2.31.0:   CVE-2024-35195, CVE-2024-47081, CVE-2026-25645
+krb5 0.7.1:        FAILED — cannot build (missing system libkrb5-dev headers)
+gssapi 1.8.2:      FAILED — cannot build (same dependency)
+```
+
+pip-audit found **CVE-2026-27205** — but only because it actually called the live OSV API at execution time. The skill taught Claude *to recommend* pip-audit; pip-audit's live query is what closed the gap.
+
+### The Skills Test Verdict
+
+The 817 skills provided three distinct improvements over vanilla Claude:
+1. **More structured output** — explicit MITRE mappings, risk scoring methodology, compliance references
+2. **More pre-cutoff CVEs** — the krb5 C library system CVEs were surfaced (Claude without skills mentioned them less explicitly)
+3. **Honest tool referrals** — Claude explicitly named pip-audit, grype, and Gadriel as tools that should be run, and acknowledged why
+
+But skills did **not** add live CVE data. They are methodology guides — they teach which tools to run. The actual vulnerability discovery for post-cutoff CVEs requires executing those tools, and even then, execution gaps (NVD keyword search vs CPE search) can produce false negatives. Gadriel closes this automatically with no skill loading, no tool invocation, and no CPE precision issues.
+
+---
+
 ## The MGASA-2026-0233 Ecosystem Boundary Problem
 
 Gadriel's OSV scan operates on the **PyPI ecosystem** for Python projects. The MGASA-2026-0233 advisory lives in the **RPM/Mageia ecosystem** — a system-level package advisory, not a PyPI advisory.
@@ -191,19 +269,44 @@ Claude has no equivalent capability — it cannot run scanners, cannot query OSV
 
 ---
 
-## Comparison: Claude vs. Gadriel
+## 4-Way Comparison: All Approaches Tested
 
-| Capability | Claude (AI Review) | Gadriel (SCA) |
-|---|---|---|
-| **Code-level SAST** | Excellent (found 10+ issues) | Good (found `__import__` pattern) |
-| **Known CVEs (pre-cutoff)** | Partial (knows 2023-era CVEs) | Complete (OSV covers all ecosystems) |
-| **CVEs published after Aug 2025** | **Blind** | **Live OSV feed** |
-| **2026 CVEs (e.g. CVE-2026-27205)** | **Not found** | **Found** |
-| **Supply-chain integrity checks** | Not performed | Yes (post-install network, yanked versions) |
-| **SBOM generation** | Not possible | SPDX 2.3 + CycloneDX 1.5 |
-| **Runs at every commit** | No (manual) | Yes (pre-commit git hook) |
-| **Deterministic / reproducible** | No (stochastic) | Yes |
-| **CI/CD integration** | No | Yes (GitHub Actions, exit code contracts) |
+### CVE Detection Matrix
+
+| CVE | Year | Sonnet (vanilla) | Opus (vanilla) | Sonnet + 817 Skills | NVD API (skill workflow) | pip-audit (skill tool) | Gadriel (OSV) |
+|---|---|:---:|:---:|:---:|:---:|:---:|:---:|
+| CVE-2023-30861 — Flask session leak | 2023 | ✓ | ✓ | ✓ | ✗ (CPE gap) | ✓ | ✓ |
+| CVE-2023-46136 — Werkzeug multipart DoS | 2023 | ✓ | ✓ | ✓ | ✗ (CPE gap) | ✓ | ✓ |
+| CVE-2024-34069 — Werkzeug debugger RCE | 2024 | partial | ✓ | ✓ | ✗ (CPE gap) | ✓ | ✓ |
+| CVE-2024-49766/49767 — Werkzeug memory | 2024 | ✗ | ✓ | partial | ✗ (CPE gap) | ✓ | ✓ |
+| CVE-2024-35195 — requests cert bypass | 2024 | partial | ✓ | ✓ | ✗ (CPE gap) | ✓ | ✓ |
+| CVE-2024-47081 — requests netrc leak | 2024 | ✗ | ✓ | ✗ | ✗ | ✓ | ✓ |
+| CVE-2025-3576 — GSSAPI RC4 spoofing | 2025 | ✗ | ✗ | ✗ | ✗ | N/A* | ✓ |
+| **CVE-2026-27205 — Flask session fixation** | **2026** | **✗** | **✗** | **✗** | **✗** | **✓** | **✓** |
+| CVE-2026-21860 / CVE-2026-27199 — Werkzeug | 2026 | ✗ | ✗ | ✗ | ✗ | ✓ | ✓ |
+| CVE-2026-25645 — requests 2026 | 2026 | ✗ | ✗ | ✗ | ✗ | ✓ | ✓ |
+| **CVE-2026-40355 — krb5 NULL-ptr deref** | **2026** | **✗** | **✗** | **✗** | **✗** | **FAILED†** | **✓** |
+| **CVE-2026-40356 — krb5 integer underflow** | **2026** | **✗** | **✗** | **✗** | **✗** | **FAILED†** | **✓** |
+
+*pip-audit cannot resolve gssapi/krb5 CVEs because the PyPI OSV shard has no entry for these Python bindings — same ecosystem boundary problem as described below.  
+†pip-audit failed to build `krb5==0.7.1` and `gssapi==1.8.2` packages for auditing — no system `libkrb5-dev` C headers installed.
+
+### Capability Comparison
+
+| Capability | Sonnet (vanilla) | Opus (vanilla) | Sonnet + 817 Skills | pip-audit | Gadriel |
+|---|---|---|---|---|---|
+| **Code-level SAST** | Excellent | Excellent+ | Excellent (structured) | No | Good |
+| **Pre-cutoff CVEs** | Partial | Thorough | Thorough + system libs | Yes (PyPI only) | Complete |
+| **Post-Aug-2025 CVEs** | **Blind** | **Blind** | **Blind** | Yes (PyPI) | **Live OSV** |
+| **2026 CVEs (PyPI)** | **Not found** | **Not found** | **Not found** | **Found** | **Found** |
+| **krb5/native CVEs** | Not found | Not found | Not found | **Cannot audit** | **Found (OSV)** |
+| **MITRE ATT&CK mapping** | Ad-hoc | Ad-hoc | Explicit (T1195.001/002) | No | Yes |
+| **SBOM generation** | No | No | No | No | SPDX 2.3 + CycloneDX 1.5 |
+| **Supply-chain integrity** | No | No | No | No | Yes (yanked versions, post-install hooks) |
+| **Runs at every commit** | No (manual) | No (manual) | No (manual) | Manual | Yes (pre-commit hook) |
+| **Deterministic** | No | No | No | Yes | Yes |
+| **Setup required** | None | None | Install 817 skills | pip install | gadriel init |
+| **Needs live tool execution** | No | No | Yes (pip-audit) | Yes | Automated |
 
 ---
 
