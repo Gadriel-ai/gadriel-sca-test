@@ -1,0 +1,11 @@
+# >>> gadriel-code-security >>>
+.security/state/
+.security/audit/
+.security/metrics/
+.security/logs/
+.security/cache/
+.security/*
+.claude/*
+# <<< gadriel-code-security <<<
+BLOG_POST.md
+
